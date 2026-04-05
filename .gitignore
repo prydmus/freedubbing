@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environments
+.venv/
+venv/
+env/
+ENV/
+
+# Configuration and Environment variable files
+.env
+config.json
+
+# User Data / Outputs
+cookies.txt
+output/
+
+# macOS system files
+.DS_Store
+
+# Misc Python
+*.egg-info/
+.pytest_cache/
