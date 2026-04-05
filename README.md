@@ -22,8 +22,8 @@ Aplikasi desktop berbasis Python untuk melakukan dubbing otomatis (Text-to-Speec
 1. **Clone repositori ini:**
 
    ```bash
-   git clone https://github.com/prydmus/freedubing.git
-   cd freedubing
+   git clone https://github.com/prydmus/freedubbing.git
+   cd freedubbing
    ```
 
 2. **Buat Virtual Environment (Sangat disarankan):**
