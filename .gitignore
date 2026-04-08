@@ -23,3 +23,6 @@ output/
 # Misc Python
 *.egg-info/
 .pytest_cache/
+
+# User notes
+idea.md

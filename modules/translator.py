@@ -45,6 +45,7 @@ class Translator:
             return []
 
         MAX_TOKENS_PER_BATCH = 180000  # Safe limit below 200K peak
+        MAX_SEGMENTS_PER_BATCH = 20    # Force small groups for concurrency
         batches = []
         current_batch = []
         current_tokens = 0
@@ -54,7 +55,7 @@ class Translator:
             seg_text = f"[{i}] {seg['text']}"
             est_tokens = self._estimate_tokens(seg_text) + 20 # Add buffer
             
-            if current_tokens + est_tokens > MAX_TOKENS_PER_BATCH and current_batch:
+            if (current_tokens + est_tokens > MAX_TOKENS_PER_BATCH or len(current_batch) >= MAX_SEGMENTS_PER_BATCH) and current_batch:
                 batches.append(current_batch)
                 current_batch = []
                 current_tokens = 0
@@ -87,13 +88,14 @@ RULES:
         
         self.log(f"  System Prompt: {self.system_prompt[:50]}... | Temp: {self.temperature}")
 
-        translated_segments = []
+        import concurrent.futures
+
+        completed_batches = 0
         
-        for batch_idx, batch in enumerate(batches):
+        def _process_batch(batch_idx, batch):
             if self.is_cancelled():
-                return []
+                return None
                 
-            self.set_progress(f"Translating batch {batch_idx+1}/{len(batches)}...", 0.4 + (0.1 * batch_idx/len(batches)))
             self.log(f"  Translating batch {batch_idx+1}/{len(batches)} ({len(batch)} segments)...")
             
             prompt_text = "\n".join([f"[{idx}] {seg['text']}" for idx, seg in batch])
@@ -108,9 +110,9 @@ RULES:
                     success = True
                 except Exception as e:
                     retries -= 1
-                    self.log(f"  ⚠ Translation API error: {e}")
+                    self.log(f"  ⚠ Translation API error on batch {batch_idx+1}: {e}")
                     if retries > 0:
-                        self.log(f"  Retrying in 3 seconds... ({retries} left)")
+                        self.log(f"  Retrying batch {batch_idx+1} in 3 seconds... ({retries} left)")
                         time.sleep(3)
                     else:
                         raise Exception(f"Failed to translate batch {batch_idx+1} after 3 attempts: {e}")
@@ -119,13 +121,11 @@ RULES:
             output_lines = translated_text.strip().split('\n')
             
             # Map output back to segments
-            # Using dictionary lookup instead of zip to handle missing/scrambled outputs gracefully
             translation_map = {}
             for line in output_lines:
                 line = line.strip()
                 if not line:
                     continue
-                # Match [number] text
                 import re
                 match = re.match(r'^\[(\d+)\]\s*(.*)', line)
                 if match:
@@ -133,16 +133,54 @@ RULES:
                     text = match.group(2).strip()
                     translation_map[idx] = text
             
+            batch_result = []
             for idx, original_seg in batch:
-                translated_text = translation_map.get(idx, original_seg['text']) # Fallback to original text if missing
+                tgt_text = translation_map.get(idx, original_seg['text']) # Fallback to original text if missing
                 
                 new_seg = {
                     "start": original_seg['start'],
                     "end": original_seg['end'],
                     "original_text": original_seg['text'],
-                    "translated_text": translated_text
+                    "translated_text": tgt_text
                 }
-                translated_segments.append(new_seg)
+                batch_result.append((idx, new_seg))
+            
+            return batch_result
+
+        # Execute concurrently
+        MAX_WORKERS = 5
+        self.log(f"  Executing {len(batches)} batches concurrently (max {MAX_WORKERS} threads)...")
+        
+        all_results = []
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            # Submit all batches
+            future_to_batch = {executor.submit(_process_batch, i, b): i for i, b in enumerate(batches)}
+            
+            for future in concurrent.futures.as_completed(future_to_batch):
+                if self.is_cancelled():
+                    for f in future_to_batch:
+                        f.cancel()
+                    return []
+                    
+                batch_idx = future_to_batch[future]
+                try:
+                    res = future.result()
+                    if res is None: # Cancelled inside worker
+                        return []
+                        
+                    all_results.extend(res)
+                    completed_batches += 1
+                    self.set_progress(f"Translating batch {completed_batches}/{len(batches)}...", 0.4 + (0.1 * completed_batches/len(batches)))
+                except Exception as exc:
+                    self.log(f"  ✗ Batch {batch_idx+1} generated an exception: {exc}")
+                    for f in future_to_batch:
+                        f.cancel()
+                    raise exc
+
+        # Sort all_results by original sequence index to ensure chronological order
+        all_results.sort(key=lambda x: x[0])
+        translated_segments = [item[1] for item in all_results]
 
         self.log(f"  ✓ Translation complete")
         return translated_segments

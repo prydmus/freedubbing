@@ -119,7 +119,8 @@ class DubbingCore:
                  cookies_path = str(Path("cookies.txt").absolute())
              else:
                  cookies_path = None
-             self.config = self.config_manager.load()
+             if self.config_manager:
+                 self.config = self.config_manager.load()
              
              # Step 1: Download
              self._update_state("1. Downloading Video & Subtitles", 0.1, step=2)
